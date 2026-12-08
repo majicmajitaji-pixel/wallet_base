@@ -9,13 +9,14 @@ import {
   KeyRound,
   Loader2,
   PlugZap,
+  PlusCircle,
   Settings,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   GEMINI_MODEL_OPTIONS,
   clearGeminiApiKey,
@@ -40,6 +41,7 @@ interface DataManagementModalProps {
   records: BetRecord[];
   onClose: () => void;
   onImport: (records: BetRecord[]) => Promise<void>;
+  onMerge: (records: BetRecord[]) => Promise<{ addedCount: number; skippedCount: number }>;
   onClearAll: () => Promise<void>;
   onNotify: (message: string, variant?: ToastVariant) => void;
   onOcrSettingsChange?: () => void;
@@ -48,6 +50,7 @@ interface DataManagementModalProps {
 type PendingAction =
   | { type: 'clear' }
   | { type: 'sample' }
+  | { type: 'merge'; records: BetRecord[] }
   | { type: 'import'; records: BetRecord[] };
 
 type ConnectionTestState =
@@ -64,11 +67,11 @@ export function DataManagementModal({
   records,
   onClose,
   onImport,
+  onMerge,
   onClearAll,
   onNotify,
   onOcrSettingsChange,
 }: DataManagementModalProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasSavedApiKey, setHasSavedApiKey] = useState(false);
@@ -164,9 +167,12 @@ export function DataManagementModal({
     onNotify(`${records.length}件のデータを JSON で書き出しました。`, 'success');
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+  const handleFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    mode: 'merge' | 'import',
+  ) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
     try {
@@ -176,9 +182,11 @@ export function DataManagementModal({
         onNotify(parsed.error, 'error');
         return;
       }
-      setPendingAction({ type: 'import', records: parsed.records });
+      setPendingAction({ type: mode, records: parsed.records });
     } catch {
       onNotify('ファイルの読み込みに失敗しました。', 'error');
+    } finally {
+      inputEl.value = '';
     }
   };
 
@@ -198,6 +206,25 @@ export function DataManagementModal({
       const sample = createSampleRecords();
       await onImport(sample);
       onNotify(`デモ用サンプルデータ（${sample.length}件）を復元しました。`, 'success');
+      onClose();
+      return;
+    }
+
+    if (action.type === 'merge') {
+      const { addedCount, skippedCount } = await onMerge(action.records);
+      if (addedCount === 0 && skippedCount > 0) {
+        onNotify(
+          `読み込み対象 ${skippedCount}件はすべて登録済みのためスキップしました。`,
+          'info',
+        );
+      } else if (skippedCount > 0) {
+        onNotify(
+          `${addedCount}件を追加しました（重複 ${skippedCount}件をスキップ）。`,
+          'success',
+        );
+      } else {
+        onNotify(`${addedCount}件のデータを追加しました。`, 'success');
+      }
       onClose();
       return;
     }
@@ -227,11 +254,20 @@ export function DataManagementModal({
         tone: 'primary' as const,
       };
     }
+    if (pendingAction.type === 'merge') {
+      return {
+        title: `${pendingAction.records.length}件を追加インポートしますか？`,
+        description:
+          '既存の収支履歴を保持したまま追加します。すでに登録済みの重複レースは自動でスキップされます。',
+        confirmLabel: '追加を実行',
+        tone: 'primary' as const,
+      };
+    }
     return {
-      title: `${pendingAction.records.length}件のデータを復元しますか？`,
+      title: `${pendingAction.records.length}件のデータで上書き復元しますか？`,
       description:
-        '現在この端末に保存されている履歴は、読み込んだ JSON ファイルの内容で上書きされます。',
-      confirmLabel: '復元を実行',
+        '現在この端末に保存されている履歴は、読み込んだ JSON ファイルの内容で全件上書きされます。',
+      confirmLabel: '上書き復元を実行',
       tone: 'primary' as const,
     };
   })();
@@ -456,8 +492,9 @@ export function DataManagementModal({
                   </div>
 
                   <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
-                    収支データはこの端末のブラウザ内（IndexedDB）に保存されています。機種変更やキャッシュ削除に備えて、JSON
-                    ファイルでの定期的な書き出し・復元が可能です。
+                    収支データはこの端末のブラウザ内（IndexedDB）に保存されています。アプリ標準のバックアップ
+                    JSON のほか、JRA・地方競馬の「明細」形式 JSON
+                    も自動で変換して読み込めます。
                   </p>
 
                   <div className="mt-3 space-y-2.5">
@@ -470,21 +507,27 @@ export function DataManagementModal({
                       JSON バックアップを書き出す
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-bold text-slate-800 hover:bg-slate-50 active:scale-[0.98]"
-                    >
+                    <label className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 text-sm font-bold text-emerald-800 hover:bg-emerald-100/70 active:scale-[0.98]">
+                      <PlusCircle className="h-4 w-4 text-emerald-600" />
+                      <span>JSON から追加インポート（既存を保持）</span>
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => void handleFileChange(e, 'merge')}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    <label className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-bold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                       <Upload className="h-4 w-4 text-indigo-600" />
-                      JSON ファイルから復元する
-                    </button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,application/json"
-                      onChange={(e) => void handleFileChange(e)}
-                      className="hidden"
-                    />
+                      <span>JSON から全件上書き復元</span>
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => void handleFileChange(e, 'import')}
+                        className="sr-only"
+                      />
+                    </label>
 
                     <button
                       type="button"

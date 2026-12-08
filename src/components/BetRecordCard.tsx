@@ -47,6 +47,11 @@ export function BetRecordCard({
                 結果待ち
               </span>
             </div>
+            {record.raceCondition && (
+              <p className="mt-0.5 truncate text-[11px] font-bold text-indigo-700/90">
+                {record.raceCondition}
+              </p>
+            )}
             <p className="mt-1 text-xs font-medium text-slate-500">
               {record.date}・{record.betTypes.join(' / ')}
               {record.tickets.length > 0 && `（${record.tickets.length}点）`}
@@ -102,10 +107,20 @@ export function BetRecordCard({
             </h4>
             <ResultStampBadge status={status} />
           </div>
+          {record.raceCondition && (
+            <p className="mt-0.5 truncate text-[11px] font-bold text-indigo-700/90">
+              {record.raceCondition}
+            </p>
+          )}
           <p className="mt-1 text-xs font-medium text-slate-500">
             {record.date}・{record.betTypes.join(' / ')}
             {record.tickets.length > 0 && `（${record.tickets.length}点）`}
           </p>
+          {record.raceResult && (
+            <p className="mt-1 inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+              着順：{record.raceResult}
+            </p>
+          )}
         </div>
 
         {/* 純収支 */}

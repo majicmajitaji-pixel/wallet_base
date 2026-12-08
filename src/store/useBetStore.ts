@@ -10,6 +10,7 @@ import type {
   Ticket,
   UpdateBetRecordInput,
 } from '../types/bet';
+import { mergeBackupRecords } from '../utils/backup';
 
 /** レコード用 UUID を生成する */
 function generateRecordId(): string {
@@ -44,8 +45,12 @@ export interface BetStoreState {
   settleRecord: (id: string, payout: number, tickets?: Ticket[]) => Promise<BetRecord>;
   /** レコードを削除する */
   deleteRecord: (id: string) => Promise<void>;
-  /** バックアップから全レコードを復元する */
+  /** バックアップから全レコードを上書き復元する */
   importRecords: (records: BetRecord[]) => Promise<void>;
+  /** 既存レコードを保持しつつ重複スキップで追加インポートする */
+  mergeRecords: (
+    records: BetRecord[],
+  ) => Promise<{ addedCount: number; skippedCount: number }>;
   /** 全レコードを初期化する */
   clearAllRecords: () => Promise<void>;
   /** 競技フィルタを切り替える */
@@ -170,6 +175,29 @@ export function createBetStore(repository: BetRepository) {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'バックアップの復元に失敗しました。';
+        set({ error: message, isLoading: false });
+        throw err;
+      }
+    },
+
+    mergeRecords: async (recordsToMerge) => {
+      set({ isLoading: true, error: null });
+      try {
+        const current = await repository.getAll();
+        const { merged, addedCount, skippedCount } = mergeBackupRecords(
+          current,
+          recordsToMerge,
+        );
+        await repository.replaceAll(merged);
+        const [records, topVenues] = await Promise.all([
+          repository.getAll(),
+          fetchTopVenues(),
+        ]);
+        set({ records, topVenues, isLoading: false });
+        return { addedCount, skippedCount };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'データの追加インポートに失敗しました。';
         set({ error: message, isLoading: false });
         throw err;
       }

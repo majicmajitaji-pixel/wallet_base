@@ -51,6 +51,10 @@ export interface BetRecord {
   payout: number | null;
   /** 登録経路 */
   source: BetSource;
+  /** レース名・クラス・コース条件（例: 天皇賞（秋）GI 芝2000m） */
+  raceCondition?: string;
+  /** 確定着順（例: 17-10-3） */
+  raceResult?: string;
   /** 任意メモ */
   memo?: string;
   /** 作成日時（ISO 8601 文字列） */

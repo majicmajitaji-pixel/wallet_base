@@ -98,6 +98,8 @@ export function BetInputSheet({
   const [stakeInput, setStakeInput] = useState<number>(1000);
   const [isSettled, setIsSettled] = useState<boolean>(false);
   const [payoutInput, setPayoutInput] = useState<number>(0);
+  const [raceCondition, setRaceCondition] = useState<string>('');
+  const [raceResult, setRaceResult] = useState<string>('');
   const [memo, setMemo] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -126,6 +128,8 @@ export function BetInputSheet({
       setStakeInput(editingRecord.stake);
       setIsSettled(editingRecord.payout !== null);
       setPayoutInput(editingRecord.payout ?? 0);
+      setRaceCondition(editingRecord.raceCondition ?? '');
+      setRaceResult(editingRecord.raceResult ?? '');
       setMemo(editingRecord.memo ?? '');
       return;
     }
@@ -146,6 +150,8 @@ export function BetInputSheet({
     setStakeInput(1000);
     setIsSettled(false);
     setPayoutInput(0);
+    setRaceCondition('');
+    setRaceResult('');
     setMemo('');
   }, [isOpen, editingRecord, defaultSport, topVenues]);
 
@@ -286,6 +292,8 @@ export function BetInputSheet({
       stake: Math.floor(effectiveStake),
       payout: isSettled ? Math.max(0, Math.floor(payoutInput)) : null,
       source,
+      raceCondition: raceCondition.trim() || undefined,
+      raceResult: raceResult.trim() || undefined,
       memo: memo.trim() || undefined,
     };
 
@@ -853,6 +861,50 @@ export function BetInputSheet({
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* クラス・条件 / レース名（任意） */}
+              <div>
+                <label
+                  htmlFor="bet-condition-input"
+                  className="mb-1 block text-xs font-bold text-slate-600"
+                >
+                  クラス・条件 / レース名（任意）
+                </label>
+                <input
+                  id="bet-condition-input"
+                  type="text"
+                  maxLength={80}
+                  placeholder={
+                    sport === 'keiba'
+                      ? '例：天皇賞（秋）GI 芝2000m / 勝島王冠'
+                      : '例：SGグランプリ 優勝戦'
+                  }
+                  value={raceCondition}
+                  onChange={(e) => setRaceCondition(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {/* 着順結果（任意・結果確定済みまたは入力済み時に表示） */}
+              {(isSettled || raceResult !== '') && (
+                <div>
+                  <label
+                    htmlFor="bet-result-input"
+                    className="mb-1 block text-xs font-bold text-slate-600"
+                  >
+                    着順結果（任意）
+                  </label>
+                  <input
+                    id="bet-result-input"
+                    type="text"
+                    maxLength={60}
+                    placeholder={sport === 'keiba' ? '例：17-10-3' : '例：1-3-5'}
+                    value={raceResult}
+                    onChange={(e) => setRaceResult(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  />
                 </div>
               )}
 

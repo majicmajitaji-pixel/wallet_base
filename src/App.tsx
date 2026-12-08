@@ -48,6 +48,7 @@ export function App() {
     settleRecord,
     deleteRecord,
     importRecords,
+    mergeRecords,
     clearAllRecords,
     setSportFilter,
     setPeriodFilter,
@@ -385,6 +386,7 @@ export function App() {
         records={records}
         onClose={() => setIsDataModalOpen(false)}
         onImport={importRecords}
+        onMerge={mergeRecords}
         onClearAll={clearAllRecords}
         onNotify={showToast}
         onOcrSettingsChange={() => setOcrMode(getOcrConnectionMode())}

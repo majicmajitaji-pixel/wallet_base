@@ -667,6 +667,7 @@ async function fetchGeminiWithAuthFallback(params: {
     ? ['query', 'header']
     : ['header', 'query'];
 
+  const { fetchImpl } = params;
   let lastErrorMessage = '';
 
   for (const mode of modes) {
@@ -691,7 +692,11 @@ async function fetchGeminiWithAuthFallback(params: {
       if (params.body !== undefined) {
         init.body = params.body;
       }
-      return await params.fetchImpl(url, init);
+      // params.fetchImpl(...) のメソッド呼び出しにすると Safari で this=params となり
+      // "Can only call Window.fetch on instances of Window" が発生するため必ず独立関数または globalThis 経由で呼ぶ
+      return await (fetchImpl === globalThis.fetch
+        ? globalThis.fetch(url, init)
+        : fetchImpl(url, init));
     } catch (err) {
       lastErrorMessage =
         err instanceof Error && err.message ? err.message : String(err ?? '');

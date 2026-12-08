@@ -413,4 +413,30 @@ describe('ocrService（スクショ AI 読み取り・払戻突合ロジック�
       expect(failConn.error).toContain('Load failed');
     }
   });
+
+  it('Safari の Window.fetch 制約（this が params オブジェクトにならないこと）を満たして呼び出せる', async () => {
+    const strictThisFetch = (async function (this: unknown) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError('Can only call Window.fetch on instances of Window');
+      }
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-3.5-flash-lite',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await testGeminiApiConnection(
+      'AIzaSySafariThisTest',
+      'gemini-3.5-flash-lite',
+      strictThisFetch,
+    );
+    expect(res.ok).toBe(true);
+  });
 });

@@ -7,6 +7,8 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
+  PlugZap,
   Settings,
   Sparkles,
   Trash2,
@@ -22,6 +24,7 @@ import {
   getStoredGeminiModel,
   saveGeminiApiKey,
   saveGeminiModel,
+  testGeminiApiConnection,
 } from '../services/ocrService';
 import type { BetRecord } from '../types/bet';
 import { exportBackupJson, parseBackupJson } from '../utils/backup';
@@ -45,6 +48,12 @@ type PendingAction =
   | { type: 'sample' }
   | { type: 'import'; records: BetRecord[] };
 
+type ConnectionTestState =
+  | { status: 'idle' }
+  | { status: 'testing' }
+  | { status: 'ok'; message: string }
+  | { status: 'error'; message: string };
+
 /**
  * 設定（Gemini API キー）・データ管理・JSON バックアップ／復元モーダル
  */
@@ -63,6 +72,7 @@ export function DataManagementModal({
   const [hasSavedApiKey, setHasSavedApiKey] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [selectedModel, setSelectedModel] = useState(getStoredGeminiModel);
+  const [testState, setTestState] = useState<ConnectionTestState>({ status: 'idle' });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -71,6 +81,7 @@ export function DataManagementModal({
     setHasSavedApiKey(saved !== null);
     setShowApiKey(false);
     setSelectedModel(getStoredGeminiModel());
+    setTestState({ status: 'idle' });
   }, [isOpen]);
 
   const connectionMode = getOcrConnectionMode();
@@ -85,14 +96,44 @@ export function DataManagementModal({
     saveGeminiModel(selectedModel);
     setApiKeyInput(trimmed);
     setHasSavedApiKey(true);
+    setTestState({ status: 'idle' });
     onOcrSettingsChange?.();
     onNotify('Gemini API キーを端末内に保存しました。実スクショ解析が利用できます。', 'success');
+  };
+
+  const handleTestConnection = async () => {
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) {
+      setTestState({ status: 'error', message: 'Gemini API キーを入力してください。' });
+      return;
+    }
+
+    setTestState({ status: 'testing' });
+    const result = await testGeminiApiConnection(trimmed, selectedModel);
+    if (!result.ok) {
+      setTestState({ status: 'error', message: result.error });
+      return;
+    }
+
+    saveGeminiApiKey(trimmed);
+    saveGeminiModel(result.activeModel);
+    setApiKeyInput(trimmed);
+    setHasSavedApiKey(true);
+    setSelectedModel(result.activeModel);
+    onOcrSettingsChange?.();
+
+    const msg = result.switched
+      ? `接続成功！利用可能なモデル（${result.activeModel}）へ自動切替して保存しました。`
+      : `接続成功！（使用モデル: ${result.activeModel}）実スクショ解析が使えます。`;
+    setTestState({ status: 'ok', message: msg });
+    onNotify(msg, 'success');
   };
 
   const handleClearApiKey = () => {
     clearGeminiApiKey();
     setApiKeyInput('');
     setHasSavedApiKey(false);
+    setTestState({ status: 'idle' });
     onOcrSettingsChange?.();
     onNotify('Gemini API キーを削除しました（デモモードに戻りました）。', 'info');
   };
@@ -100,6 +141,7 @@ export function DataManagementModal({
   const handleModelChange = (nextModel: string) => {
     setSelectedModel(nextModel);
     saveGeminiModel(nextModel);
+    setTestState({ status: 'idle' });
     onOcrSettingsChange?.();
   };
 
@@ -336,6 +378,9 @@ export function DataManagementModal({
                           onChange={(e) => handleModelChange(e.target.value)}
                           className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-800 focus:border-indigo-500 focus:outline-none"
                         >
+                          {!GEMINI_MODEL_OPTIONS.some((opt) => opt.id === selectedModel) && (
+                            <option value={selectedModel}>{selectedModel}（自動検出）</option>
+                          )}
                           {GEMINI_MODEL_OPTIONS.map((opt) => (
                             <option key={opt.id} value={opt.id}>
                               {opt.label}
@@ -348,21 +393,45 @@ export function DataManagementModal({
                         <button
                           type="button"
                           onClick={handleSaveApiKey}
-                          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs font-extrabold text-white shadow-xs transition-transform active:scale-[0.98]"
+                          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 text-xs font-extrabold text-white shadow-xs transition-transform active:scale-[0.98]"
                         >
                           <KeyRound className="h-3.5 w-3.5" />
-                          キーを保存する
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          disabled={testState.status === 'testing'}
+                          onClick={() => void handleTestConnection()}
+                          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 text-xs font-extrabold text-indigo-700 hover:bg-indigo-50 active:scale-[0.98] disabled:opacity-60"
+                        >
+                          {testState.status === 'testing' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <PlugZap className="h-3.5 w-3.5" />
+                          )}
+                          {testState.status === 'testing' ? '確認中...' : '接続テスト'}
                         </button>
                         {hasSavedApiKey && (
                           <button
                             type="button"
                             onClick={handleClearApiKey}
-                            className="flex min-h-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white px-3.5 text-xs font-bold text-rose-600 hover:bg-rose-50 active:scale-[0.98]"
+                            className="flex min-h-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white px-3 text-xs font-bold text-rose-600 hover:bg-rose-50 active:scale-[0.98]"
                           >
                             解除
                           </button>
                         )}
                       </div>
+
+                      {testState.status === 'ok' && (
+                        <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-bold leading-relaxed text-emerald-800">
+                          {testState.message}
+                        </p>
+                      )}
+                      {testState.status === 'error' && (
+                        <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold leading-relaxed text-rose-700">
+                          {testState.message}
+                        </p>
+                      )}
 
                       <p className="text-[10px] leading-relaxed text-slate-500">
                         ※ キーはこの端末のブラウザ内（localStorage）のみに保存され、JSON

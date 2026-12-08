@@ -14,6 +14,8 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_MODEL_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite（推奨・高速 / 無料枠）' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash（高精度 / 無料枠）' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite（軽量 / 無料枠）' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash（互換 / 無料枠）' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（最新 / 無料枠）' },
 ];
 
@@ -99,7 +101,7 @@ export function getStoredGeminiModel(): string {
   const storage = getSafeLocalStorage();
   if (!storage) return DEFAULT_GEMINI_MODEL;
   const raw = storage.getItem(GEMINI_MODEL_STORAGE_KEY)?.trim();
-  if (raw && GEMINI_MODEL_OPTIONS.some((m) => m.id === raw)) {
+  if (raw && /^[a-z0-9._-]+$/i.test(raw)) {
     return raw;
   }
   return DEFAULT_GEMINI_MODEL;
@@ -109,8 +111,9 @@ export function getStoredGeminiModel(): string {
 export function saveGeminiModel(modelId: string): void {
   const storage = getSafeLocalStorage();
   if (!storage) return;
-  if (GEMINI_MODEL_OPTIONS.some((m) => m.id === modelId)) {
-    storage.setItem(GEMINI_MODEL_STORAGE_KEY, modelId);
+  const trimmed = modelId.trim();
+  if (trimmed && /^[a-z0-9._-]+$/i.test(trimmed)) {
+    storage.setItem(GEMINI_MODEL_STORAGE_KEY, trimmed);
   }
 }
 
@@ -252,11 +255,142 @@ export function settleTicketsByPayoutList(
   };
 }
 
+/** バイナリ先頭マジックバイトから画像 MIME タイプを推定する */
+export function detectImageMimeType(bytes: Uint8Array, fallbackType?: string): string {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return 'image/gif';
+  }
+  if (fallbackType && /^image\/[a-z0-9.+-]+$/i.test(fallbackType.trim())) {
+    return fallbackType.trim().toLowerCase();
+  }
+  return 'image/png';
+}
+
+/** Uint8Array を安全に Base64 文字列へ変換する（大きな画像でもスタック溢れしないチャンク変換） */
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+/** ブラウザ環境で大容量画像や HEIC を最大 2048px の高画質 JPEG へ変換する（失敗時は null） */
+async function tryNormalizeImageViaCanvas(
+  file: File,
+): Promise<{ base64: string; mimeType: string } | null> {
+  if (
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return null;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('canvas decode failed'));
+      el.src = objectUrl;
+    });
+
+    const maxSide = 2048;
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (srcW <= 0 || srcH <= 0) return null;
+
+    const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    const base64 = dataUrl.slice(commaIdx + 1);
+    if (!base64) return null;
+    return { base64, mimeType: 'image/jpeg' };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 /** File を Base64（data URL のヘッダ除去済み）へ変換 */
 export async function fileToBase64(
   file: File,
 ): Promise<{ base64: string; mimeType: string }> {
-  const mimeType = file.type || 'image/png';
+  const isHeicLike =
+    /heic|heif/i.test(file.type || '') || /\.(heic|heif)$/i.test(file.name || '');
+  const isLargeFile = file.size > 1_500_000;
+
+  // 大容量スクショ・スマホ写真（HEIC等）はブラウザ Canvas で軽量 JPEG 化を試行
+  if (isLargeFile || isHeicLike) {
+    const normalized = await tryNormalizeImageViaCanvas(file);
+    if (normalized) return normalized;
+  }
+
+  // arrayBuffer() を優先利用（iOS Safari の FileReader 不安定挙動を回避）
+  if (typeof file.arrayBuffer === 'function') {
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (bytes.length === 0) {
+        throw new Error('画像ファイルが空のため読み込めませんでした。');
+      }
+      const mimeType = detectImageMimeType(bytes, file.type);
+      return {
+        base64: bytesToBase64(bytes),
+        mimeType,
+      };
+    } catch (err) {
+      if (typeof FileReader === 'undefined') {
+        throw err instanceof Error
+          ? err
+          : new Error('画像ファイルの読み込みに失敗しました。');
+      }
+    }
+  }
 
   if (typeof FileReader !== 'undefined') {
     return new Promise((resolve, reject) => {
@@ -266,22 +400,18 @@ export async function fileToBase64(
         const result = typeof reader.result === 'string' ? reader.result : '';
         const commaIdx = result.indexOf(',');
         const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
-        resolve({ base64, mimeType });
+        const headerMime =
+          commaIdx >= 0 ? result.slice(0, commaIdx).match(/^data:([^;]+);/i)?.[1] : undefined;
+        resolve({
+          base64,
+          mimeType: headerMime || file.type || 'image/png',
+        });
       };
       reader.readAsDataURL(file);
     });
   }
 
-  const buffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return {
-    base64: btoa(binary),
-    mimeType,
-  };
+  throw new Error('このブラウザでは画像ファイルの読み込みに対応していません。');
 }
 
 /**
@@ -460,7 +590,189 @@ export function extractGeminiJsonText(geminiJson: GeminiGenerateContentResponse)
   return raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
 }
 
-/** ブラウザから Gemini REST API を直接呼び出す */
+/** Gemini API のエラーレスポンスから簡潔なエラー詳細を抽出する */
+async function extractGeminiErrorDetail(response: Response): Promise<string> {
+  try {
+    const text = await response.text();
+    if (!text) return '';
+    try {
+      const parsed = JSON.parse(text) as {
+        error?: { message?: string; status?: string };
+      };
+      const msg = parsed.error?.message?.trim();
+      if (msg) {
+        return msg.length > 140 ? `${msg.slice(0, 140)}...` : msg;
+      }
+    } catch {
+      // JSON でなければ生テキストの先頭を返す
+    }
+    const trimmed = text.trim();
+    return trimmed.length > 140 ? `${trimmed.slice(0, 140)}...` : trimmed;
+  } catch {
+    return '';
+  }
+}
+
+/** 優先順位に基づくモデル選択スコア（小さいほど優先） */
+const PREFERRED_MODEL_ORDER = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-2.0-flash',
+] as const;
+
+/**
+ * ユーザーの API キーで利用可能な generateContent 対応 Gemini モデル一覧を取得する
+ */
+export async function discoverAvailableFlashModels(
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string[]> {
+  try {
+    const res = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+    const models = (data.models ?? [])
+      .filter(
+        (m) =>
+          typeof m.name === 'string' &&
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent'),
+      )
+      .map((m) => m.name!.replace(/^models\//, ''))
+      .filter(
+        (id) =>
+          id.startsWith('gemini-') &&
+          !/embedding|tts|imagen|veo|live|audio|robotics|computer-use|aqa/i.test(id),
+      );
+
+    return models.sort((a, b) => {
+      const idxA = PREFERRED_MODEL_ORDER.indexOf(a as (typeof PREFERRED_MODEL_ORDER)[number]);
+      const idxB = PREFERRED_MODEL_ORDER.indexOf(b as (typeof PREFERRED_MODEL_ORDER)[number]);
+      const rankA = idxA >= 0 ? idxA : /flash/i.test(a) ? 50 : 100;
+      const rankB = idxB >= 0 ? idxB : /flash/i.test(b) ? 50 : 100;
+      if (rankA !== rankB) return rankA - rankB;
+      return b.localeCompare(a);
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 設定画面の「接続テスト」用：API キーの有効性を検証し、利用可能なモデルを返す
+ */
+export async function testGeminiApiConnection(
+  apiKey: string,
+  preferredModel: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  | { ok: true; activeModel: string; switched: boolean; availableModels: string[] }
+  | { ok: false; error: string }
+> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    return { ok: false, error: 'Gemini API キーを入力してください。' };
+  }
+
+  let res: Response;
+  try {
+    res = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': trimmedKey,
+      },
+    });
+  } catch {
+    return {
+      ok: false,
+      error: 'Gemini API への接続に失敗しました。通信環境やブラウザの制限をご確認ください。',
+    };
+  }
+
+  if (!res.ok) {
+    const detail = await extractGeminiErrorDetail(res);
+    const suffix = detail ? `（詳細: ${detail}）` : '';
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        error: `API キーの認証に失敗しました（HTTP ${res.status}）${suffix}`,
+      };
+    }
+    return {
+      ok: false,
+      error: `接続テストに失敗しました（HTTP ${res.status}）${suffix}`,
+    };
+  }
+
+  const data = (await res.json()) as {
+    models?: Array<{
+      name?: string;
+      supportedGenerationMethods?: string[];
+    }>;
+  };
+  const available = (data.models ?? [])
+    .filter(
+      (m) =>
+        typeof m.name === 'string' &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent'),
+    )
+    .map((m) => m.name!.replace(/^models\//, ''))
+    .filter(
+      (id) =>
+        id.startsWith('gemini-') &&
+        !/embedding|tts|imagen|veo|live|audio|robotics|computer-use|aqa/i.test(id),
+    )
+    .sort((a, b) => {
+      const idxA = PREFERRED_MODEL_ORDER.indexOf(a as (typeof PREFERRED_MODEL_ORDER)[number]);
+      const idxB = PREFERRED_MODEL_ORDER.indexOf(b as (typeof PREFERRED_MODEL_ORDER)[number]);
+      const rankA = idxA >= 0 ? idxA : /flash/i.test(a) ? 50 : 100;
+      const rankB = idxB >= 0 ? idxB : /flash/i.test(b) ? 50 : 100;
+      if (rankA !== rankB) return rankA - rankB;
+      return b.localeCompare(a);
+    });
+
+  if (available.length === 0) {
+    return {
+      ok: true,
+      activeModel: preferredModel,
+      switched: false,
+      availableModels: [],
+    };
+  }
+
+  if (available.includes(preferredModel)) {
+    return {
+      ok: true,
+      activeModel: preferredModel,
+      switched: false,
+      availableModels: available,
+    };
+  }
+
+  const nextModel = available[0];
+  return {
+    ok: true,
+    activeModel: nextModel,
+    switched: true,
+    availableModels: available,
+  };
+}
+
+/** ブラウザから Gemini REST API を直接呼び出す（404 時は利用可能モデルへ自動フォールバック） */
 async function callGeminiDirect<T>(params: {
   apiKey: string;
   model: string;
@@ -490,63 +802,84 @@ async function callGeminiDirect<T>(params: {
   const responseSchema =
     params.mode === 'ticket' ? TICKET_RESPONSE_SCHEMA : RESULT_RESPONSE_SCHEMA;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
-
-  let response: Response;
-  try {
-    response = await params.fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': params.apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
+  const requestBody = JSON.stringify({
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: promptText },
           {
-            role: 'user',
-            parts: [
-              { text: promptText },
-              {
-                inlineData: {
-                  mimeType: params.mimeType || 'image/png',
-                  data: params.base64,
-                },
-              },
-            ],
+            inlineData: {
+              mimeType: params.mimeType || 'image/png',
+              data: params.base64,
+            },
           },
         ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema,
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema,
+    },
+  });
+
+  const postToModel = async (targetModel: string): Promise<Response> => {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
+    try {
+      return await params.fetchImpl(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': params.apiKey,
         },
-      }),
-    });
-  } catch {
-    throw new Error('Gemini API への接続に失敗しました。通信環境をご確認ください。');
+        body: requestBody,
+      });
+    } catch {
+      throw new Error('Gemini API への接続に失敗しました。通信環境をご確認ください。');
+    }
+  };
+
+  let activeModel = params.model;
+  let response = await postToModel(activeModel);
+
+  // 指定モデルが 404 の場合、キーで利用可能なモデルを自動検出して 1 回だけリトライ
+  if (response.status === 404) {
+    const discovered = await discoverAvailableFlashModels(params.apiKey, params.fetchImpl);
+    const fallbackModel = discovered.find((m) => m !== activeModel);
+    if (fallbackModel) {
+      activeModel = fallbackModel;
+      response = await postToModel(activeModel);
+      if (response.ok) {
+        saveGeminiModel(activeModel);
+      }
+    }
   }
 
   if (!response.ok) {
+    const detail = await extractGeminiErrorDetail(response);
+    const suffix = detail ? `（詳細: ${detail}）` : '';
+
     if (response.status === 400) {
       throw new Error(
-        'Gemini API リクエストが拒否されました（HTTP 400）。API キーや画像形式をご確認ください。',
+        `Gemini API リクエストが拒否されました（HTTP 400）${suffix}`,
       );
     }
     if (response.status === 401 || response.status === 403) {
       throw new Error(
-        'Gemini API キーが無効か権限がありません。設定画面から正しいキーを入力してください。',
+        `Gemini API キーが無効か権限がありません（HTTP ${response.status}）${suffix}`,
       );
     }
     if (response.status === 404) {
       throw new Error(
-        `選択中のモデル（${params.model}）が利用できません。設定画面から別のモデルへ切り替えてください。`,
+        `選択中のモデル（${activeModel}）が利用できません。設定画面の「接続テスト」でモデルを自動設定してください${suffix}`,
       );
     }
     if (response.status === 429) {
       throw new Error(
-        'Gemini API の無料枠上限（回数制限）に達しました。少し待ってから再度お試しください。',
+        `Gemini API の無料枠上限（回数制限）に達しました。少し待ってから再度お試しください${suffix}`,
       );
     }
-    throw new Error(`Gemini API でエラーが発生しました（HTTP ${response.status}）。`);
+    throw new Error(`Gemini API でエラーが発生しました（HTTP ${response.status}）${suffix}`);
   }
 
   const geminiJson = (await response.json()) as GeminiGenerateContentResponse;

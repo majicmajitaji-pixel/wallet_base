@@ -123,4 +123,55 @@ describe('autoSettleKyoteiRecords（API 一括照合と未公開 404 ハンド�
     expect(summary.notPublishedDates).toEqual(['2026-05-10']);
     expect(summary.errorMessage).toBeUndefined();
   });
+
+  it('結果未確定（payouts の各キーが null / 空配列）のレースはハズレ精算せず結果待ちのまま残す', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        results: [
+          {
+            race_stadium_number: 12,
+            race_number: 12,
+            payouts: {
+              win: null,
+              place: null,
+              exacta: null,
+              quinella: null,
+              quinella_place: null,
+              trifecta: [],
+              trio: null,
+            },
+          },
+        ],
+      }),
+    }) as unknown as typeof fetch;
+
+    const summary = await autoSettleKyoteiRecords([kyoteiPending], mockFetch);
+    expect(summary.settled).toHaveLength(0);
+    expect(summary.unmatchedCount).toBe(1);
+  });
+
+  it('レース中止（is_canceled: true）の場合はハズレ精算せず結果待ちのまま残す', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        results: [
+          {
+            race_stadium_number: 12,
+            race_number: 12,
+            is_canceled: true,
+            payouts: {
+              trifecta: [{ combination: '1-2-3', payout: 1240 }],
+            },
+          },
+        ],
+      }),
+    }) as unknown as typeof fetch;
+
+    const summary = await autoSettleKyoteiRecords([kyoteiPending], mockFetch);
+    expect(summary.settled).toHaveLength(0);
+    expect(summary.unmatchedCount).toBe(1);
+  });
 });

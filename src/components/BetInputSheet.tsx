@@ -9,7 +9,7 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getBetTypesBySport } from '../constants/betTypes';
 import {
   KEIBA_JRA_VENUES,
@@ -93,7 +93,7 @@ export function BetInputSheet({
   const [ocrExtractedTickets, setOcrExtractedTickets] = useState<Ticket[]>([]);
   const [source, setSource] = useState<BetSource>('manual');
   const [isParsingOcr, setIsParsingOcr] = useState(false);
-  const ocrFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [ocrError, setOcrError] = useState<string | null>(null);
 
   const [stakeInput, setStakeInput] = useState<number>(1000);
   const [isSettled, setIsSettled] = useState<boolean>(false);
@@ -106,6 +106,7 @@ export function BetInputSheet({
   useEffect(() => {
     if (!isOpen) return;
     setValidationError(null);
+    setOcrError(null);
     setShowAllVenues(false);
     setIsParsingOcr(false);
 
@@ -159,6 +160,7 @@ export function BetInputSheet({
     setTickets([]);
     setOcrExtractedTickets([]);
     setValidationError(null);
+    setOcrError(null);
   };
 
   /** OCR 解析結果をフォーム全体へ反映する */
@@ -180,6 +182,7 @@ export function BetInputSheet({
       setMemo(extraction.memo);
     }
     setValidationError(null);
+    setOcrError(null);
     onNotify?.(
       extraction.isMock
         ? `モック解析で ${extraction.venue} ${extraction.raceNumber}R（${extraction.tickets.length}点・¥${extraction.stake.toLocaleString('ja-JP')}）を読み取りました。`
@@ -189,10 +192,11 @@ export function BetInputSheet({
   };
 
   const handleOcrFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
+    setOcrError(null);
     setIsParsingOcr(true);
     try {
       const extraction = await parseTicketScreenshot(file, sport);
@@ -200,13 +204,17 @@ export function BetInputSheet({
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : '明細スクショの解析に失敗しました。';
+      setOcrError(msg);
       onNotify?.(msg, 'error');
     } finally {
       setIsParsingOcr(false);
+      // 読み込み完了後にクリア（iOS Safari で読み込み前にクリアすると File が無効化されるのを防止）
+      inputEl.value = '';
     }
   };
 
   const handleDemoOcr = (demoSport: SportType) => {
+    setOcrError(null);
     const extraction = runDemoTicketOcr(demoSport);
     applyOcrExtraction(extraction);
   };
@@ -262,8 +270,11 @@ export function BetInputSheet({
           ? simpleBetTypes
           : [betTypeDefs[0].name];
 
-    const finalTickets =
+    const rawTickets =
       inputMode === 'marksheet' ? tickets : ocrExtractedTickets;
+    const finalTickets = isSettled
+      ? rawTickets
+      : rawTickets.map((t) => ({ ...t, payout: null }));
 
     const payload: NewBetRecordInput = {
       date,
@@ -359,27 +370,31 @@ export function BetInputSheet({
                           : '無料 Gemini API キーを設定すると実画像を読み取れます'}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={isParsingOcr}
-                      onClick={() => ocrFileInputRef.current?.click()}
-                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-indigo-600 px-3 text-xs font-extrabold text-white shadow-xs active:scale-95 disabled:opacity-60"
+                    <label
+                      className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-3 text-xs font-extrabold text-white shadow-xs active:scale-95 ${
+                        isParsingOcr ? 'pointer-events-none opacity-60' : ''
+                      }`}
                     >
                       {isParsingOcr ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Camera className="h-3.5 w-3.5" />
                       )}
-                      {isParsingOcr ? '解析中...' : '画像選択'}
-                    </button>
-                    <input
-                      ref={ocrFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => void handleOcrFileChange(e)}
-                      className="hidden"
-                    />
+                      <span>{isParsingOcr ? '解析中...' : '画像選択'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={isParsingOcr}
+                        onChange={(e) => void handleOcrFileChange(e)}
+                        className="sr-only"
+                      />
+                    </label>
                   </div>
+                  {ocrError && (
+                    <p className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold leading-relaxed text-rose-700">
+                      {ocrError}
+                    </p>
+                  )}
                   {ocrMode === 'mock' && onOpenSettings && (
                     <button
                       type="button"

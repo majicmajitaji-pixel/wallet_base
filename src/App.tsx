@@ -72,9 +72,10 @@ export function App() {
   const showToast = useCallback((message: string, variant: ToastVariant = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-2), { id, message, variant }]);
+    const duration = variant === 'error' ? 6500 : 3500;
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3500);
+    }, duration);
   }, []);
 
   const dismissToast = useCallback((id: string) => {

@@ -25,7 +25,10 @@ export interface BoatraceApiRaceResult {
   race_date?: string;
   race_stadium_number: number;
   race_number: number;
-  payouts?: BoatraceApiPayouts;
+  /** レース中止・不成立フラグ */
+  is_canceled?: boolean;
+  race_is_canceled?: boolean;
+  payouts?: BoatraceApiPayouts | null;
 }
 
 /** Boatrace Open API v2 の日別レスポンス */
@@ -93,6 +96,58 @@ export function buildBoatraceResultsUrl(date: string): string {
   }
   const year = digits.slice(0, 4);
   return `https://boatraceopenapi.github.io/results/v2/${year}/${digits}.json`;
+}
+
+/** 指定の払戻配列に有効な確定払戻エントリが 1 件以上あるか判定 */
+function hasValidPayoutItems(
+  items: readonly BoatraceApiPayoutItem[] | null | undefined,
+  ordered: boolean,
+): boolean {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  return items.some(
+    (item) =>
+      item &&
+      typeof item.combination === 'string' &&
+      normalizeBoatraceCombination(item.combination, ordered) !== '' &&
+      typeof item.payout === 'number' &&
+      Number.isFinite(item.payout) &&
+      item.payout > 0,
+  );
+}
+
+/**
+ * レース結果が確定済みであり、対象買い目の賭式に対する払戻データが有効に揃っているか判定する
+ * （結果確定前の payouts: { win: null, trifecta: null, ... } や空配列、中止レースをハズレ誤判定しないためのガード）
+ */
+export function hasConfirmedPayoutsForTickets(
+  tickets: readonly Ticket[],
+  raceResult: BoatraceApiRaceResult | undefined,
+): boolean {
+  if (!raceResult || !raceResult.payouts) return false;
+  if (raceResult.is_canceled || raceResult.race_is_canceled) return false;
+
+  const payouts = raceResult.payouts;
+  const hasAnyConfirmedPayout = API_PAYOUT_MAP.some((mapping) =>
+    hasValidPayoutItems(payouts[mapping.key], mapping.ordered),
+  );
+  if (!hasAnyConfirmedPayout) return false;
+
+  // ユーザーが購入した各賭式の払戻データが確定していることも確認
+  const requiredMappings = new Map<keyof BoatraceApiPayouts, boolean>();
+  for (const ticket of tickets) {
+    const mapping = API_PAYOUT_MAP.find((m) => m.betType === ticket.betType);
+    if (mapping) {
+      requiredMappings.set(mapping.key, mapping.ordered);
+    }
+  }
+
+  for (const [key, ordered] of requiredMappings.entries()) {
+    if (!hasValidPayoutItems(payouts[key], ordered)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -253,8 +308,8 @@ export async function autoSettleKyoteiRecords(
           Number(item.race_number) === rec.raceNumber,
       );
 
-      // 結果未反映または payouts が空のレースはスキップ
-      if (!raceResult || !raceResult.payouts || Object.keys(raceResult.payouts).length === 0) {
+      // 結果未確定・payouts 中身が空/null・レース中止の場合は精算せず結果待ちのまま維持
+      if (!hasConfirmedPayoutsForTickets(rec.tickets, raceResult) || !raceResult) {
         unmatchedCount += 1;
         continue;
       }

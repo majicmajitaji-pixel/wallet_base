@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Camera, KeyRound, Loader2, Pencil, Sparkles, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   parseResultScreenshot,
   runDemoResultOcr,
@@ -45,11 +45,12 @@ export function QuickSettleSheet({
   const [payoutInput, setPayoutInput] = useState<number>(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isParsingOcr, setIsParsingOcr] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [ocrError, setOcrError] = useState<string | null>(null);
 
   useEffect(() => {
     if (record) {
       setPayoutInput(0);
+      setOcrError(null);
     }
   }, [record]);
 
@@ -92,10 +93,11 @@ export function QuickSettleSheet({
   };
 
   const handleScreenshotSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file || !record) return;
 
+    setOcrError(null);
     setIsParsingOcr(true);
     try {
       const extraction = await parseResultScreenshot(file, record);
@@ -103,14 +105,18 @@ export function QuickSettleSheet({
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : '払戻スクショの解析に失敗しました。';
+      setOcrError(msg);
       onNotify?.(msg, 'error');
     } finally {
       setIsParsingOcr(false);
+      // 読み込み完了後にクリア（iOS Safari で読み込み前にクリアすると File が無効化されるのを防止）
+      inputEl.value = '';
     }
   };
 
   const handleDemoOcrSettle = async () => {
     if (!record || isParsingOcr || isSubmitting) return;
+    setOcrError(null);
     setIsParsingOcr(true);
     try {
       const extraction = runDemoResultOcr(record);
@@ -217,19 +223,25 @@ export function QuickSettleSheet({
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isParsingOcr || isSubmitting}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white shadow-xs active:scale-95 disabled:opacity-60"
+                  <label
+                    className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white shadow-xs active:scale-95 ${
+                      isParsingOcr || isSubmitting ? 'pointer-events-none opacity-60' : ''
+                    }`}
                   >
                     {isParsingOcr ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Camera className="h-3.5 w-3.5" />
                     )}
-                    {isParsingOcr ? '解析中...' : '画像選択'}
-                  </button>
+                    <span>{isParsingOcr ? '解析中...' : '画像選択'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={isParsingOcr || isSubmitting}
+                      onChange={(e) => void handleScreenshotSelected(e)}
+                      className="sr-only"
+                    />
+                  </label>
                   <button
                     type="button"
                     disabled={isParsingOcr || isSubmitting}
@@ -241,6 +253,11 @@ export function QuickSettleSheet({
                   </button>
                 </div>
               </div>
+              {ocrError && (
+                <p className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold leading-relaxed text-rose-700">
+                  {ocrError}
+                </p>
+              )}
               {ocrMode === 'mock' && onOpenSettings && (
                 <button
                   type="button"
@@ -251,13 +268,6 @@ export function QuickSettleSheet({
                   Gemini API キーを設定して実画像精算を ON にする
                 </button>
               )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleScreenshotSelected(e)}
-                className="hidden"
-              />
             </div>
 
             {/* 払戻額の手動入力 */}

@@ -1,0 +1,9 @@
+name = "turf-and-wave-ocr-worker"
+main = "index.ts"
+compatibility_date = "2026-01-01"
+
+# デプロイ手順:
+# 1. cd worker && npx wrangler login
+# 2. npx wrangler secret put GEMINI_API_KEY
+# 3. npx wrangler deploy
+# 4. 発行された URL をフロントエンドの環境変数 VITE_OCR_WORKER_URL に設定

@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+/* ベーススタイル（ライト基調・モバイルファースト） */
+:root {
+  color-scheme: light;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #f1f5f9;
+  color: #0f172a;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+    "Noto Sans JP", "Yu Gothic", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 金額・回収率の桁揃え用 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 横スクロールバー非表示（チップ選択・開催場リスト用） */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 下部セーフエリア対応パディング */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pb-nav-safe {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* スマホフレーム風シャドウ（PC閲覧時） */
+.mobile-shell-shadow {
+  box-shadow:
+    0 20px 50px -12px rgba(15, 23, 42, 0.14),
+    0 0 0 1px rgba(15, 23, 42, 0.05);
+}

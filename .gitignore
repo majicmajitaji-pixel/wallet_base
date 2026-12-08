@@ -1,0 +1,22 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+coverage
+.env
+.env.*
+!.env.example
+
+# 実行環境（ホームディレクトリ）固有のファイルを除外
+/.android
+/.bash_logout
+/.bashrc
+/.cache
+/.config
+/.gemini
+/.gradle
+/.local
+/.npm
+/.profile
+/.ssh

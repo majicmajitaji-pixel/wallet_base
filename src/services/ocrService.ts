@@ -925,16 +925,34 @@ async function callGeminiDirect<T>(params: {
 
   let activeModel = params.model;
   let response = await postToModel(activeModel);
+  const initialStatus = response.status;
 
-  // 指定モデルが 404 の場合、キーで利用可能なモデルを自動検出して 1 回だけリトライ
-  if (response.status === 404) {
+  // 404（モデル利用不可）または 503/5xx（サーバー混雑）時は利用可能な別モデルへ自動フォールバック（最大2モデル試行）
+  if (
+    response.status === 404 ||
+    response.status === 503 ||
+    response.status === 500 ||
+    response.status === 502 ||
+    response.status === 504
+  ) {
     const discovered = await discoverAvailableFlashModels(params.apiKey, params.fetchImpl);
-    const fallbackModel = discovered.find((m) => m !== activeModel);
-    if (fallbackModel) {
-      activeModel = fallbackModel;
-      response = await postToModel(activeModel);
-      if (response.ok) {
-        saveGeminiModel(activeModel);
+    const fallbackCandidates = discovered.filter((m) => m !== activeModel).slice(0, 2);
+
+    for (const candidate of fallbackCandidates) {
+      const retryRes = await postToModel(candidate);
+      if (retryRes.ok) {
+        activeModel = candidate;
+        response = retryRes;
+        if (initialStatus === 404) {
+          saveGeminiModel(activeModel);
+        }
+        break;
+      }
+      // 404 の場合は後続のエラー表示を最新へ更新し、503 混雑時は次の候補を試す
+      if (retryRes.status !== 503 && retryRes.status !== 404) {
+        activeModel = candidate;
+        response = retryRes;
+        break;
       }
     }
   }
@@ -961,6 +979,11 @@ async function callGeminiDirect<T>(params: {
     if (response.status === 429) {
       throw new Error(
         `Gemini API の無料枠上限（回数制限）に達しました。少し待ってから再度お試しください${suffix}`,
+      );
+    }
+    if (response.status === 503) {
+      throw new Error(
+        `Gemini サーバーが一時的に混雑しています（HTTP 503）。数秒おいて再度お試しいただくか、設定画面で別モデルへ切り替えてください${suffix}`,
       );
     }
     throw new Error(`Gemini API でエラーが発生しました（HTTP ${response.status}）${suffix}`);

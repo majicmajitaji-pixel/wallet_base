@@ -439,4 +439,69 @@ describe('ocrService（スクショ AI 読み取り・払戻突合ロジック�
     );
     expect(res.ok).toBe(true);
   });
+
+  it('HTTP 503（サーバー混雑）時に別モデルへ自動フォールバックして解析を成功させられる', async () => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    saveGeminiApiKey('AIzaSyBusy503Test');
+    saveGeminiModel('gemini-3.8-flash');
+
+    const mockFetch = vi.fn<typeof fetch>();
+    // 1回目: gemini-3.8-flash が 503 混雑
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: 'High demand' } }), { status: 503 }),
+    );
+    // 2回目: models 一覧取得
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-3.8-flash',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-3.5-flash-lite',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    // 3回目: gemini-3.5-flash-lite で成功
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      sport: 'kyotei',
+                      date: '2026-12-08',
+                      venue: '平和島',
+                      raceNumber: 5,
+                      tickets: [{ betType: '3連単', combination: '1-2-3', stake: 100 }],
+                      totalPayout: null,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const dummyFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'slip.jpg', {
+      type: 'image/jpeg',
+    });
+    const res = await parseTicketScreenshot(dummyFile, 'kyotei', mockFetch);
+    expect(res.venue).toBe('平和島');
+    expect(res.raceNumber).toBe(5);
+    // 503 の一時フォールバックでは元の優先モデル設定を上書きしない
+    expect(getStoredGeminiModel()).toBe('gemini-3.8-flash');
+  });
 });

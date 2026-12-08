@@ -15,10 +15,12 @@ import {
   parseTicketScreenshot,
   runDemoResultOcr,
   runDemoTicketOcr,
+  sanitizeGeminiApiKey,
   saveGeminiApiKey,
   saveGeminiModel,
   settleTicketsByPayoutList,
   testGeminiApiConnection,
+  validateGeminiApiKeyFormat,
 } from '../ocrService';
 
 function createMemoryStorage(): Storage {
@@ -360,6 +362,55 @@ describe('ocrService（スクショ AI 読み取り・払戻突合ロジック�
     if (conn.ok) {
       expect(conn.activeModel).toBe('gemini-2.5-flash');
       expect(conn.switched).toBe(true);
+    }
+  });
+
+  it('API キーのサニタイズ・不正文字検知と ?key= / ヘッダ自動フォールバックが動作する', async () => {
+    expect(sanitizeGeminiApiKey('  "AIzaSyTest123"\n\u200B  ')).toBe('AIzaSyTest123');
+    expect(validateGeminiApiKeyFormat('AIzaSyTest123')).toBeNull();
+    expect(validateGeminiApiKeyFormat('マイキー AIza123')).toContain('無効な文字');
+
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    saveGeminiApiKey('AIzaSyFallbackTest');
+
+    const fallbackFetch = vi.fn<typeof fetch>();
+    // 1回目（?key= 方式）がネットワーク/CORS 例外 → 2回目（x-goog-api-key ヘッダ方式）へ自動フォールバック
+    fallbackFetch.mockRejectedValueOnce(new TypeError('Load failed'));
+    fallbackFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-3.5-flash-lite',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const okConn = await testGeminiApiConnection(
+      'AIzaSyFallbackTest',
+      'gemini-3.5-flash-lite',
+      fallbackFetch,
+    );
+    expect(okConn.ok).toBe(true);
+    expect(String(fallbackFetch.mock.calls[0][0])).toContain('?key=AIzaSyFallbackTest');
+    expect(
+      (fallbackFetch.mock.calls[1][1]?.headers as Record<string, string>)['x-goog-api-key'],
+    ).toBe('AIzaSyFallbackTest');
+
+    // 両方式とも失敗時はブラウザ側の原因メッセージを含める
+    const failFetch = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Load failed'));
+    const failConn = await testGeminiApiConnection(
+      'AIzaSyFallbackTest',
+      'gemini-3.5-flash-lite',
+      failFetch,
+    );
+    expect(failConn.ok).toBe(false);
+    if (!failConn.ok) {
+      expect(failConn.error).toContain('Load failed');
     }
   });
 });

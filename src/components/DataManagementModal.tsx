@@ -22,9 +22,11 @@ import {
   getOcrConnectionMode,
   getStoredGeminiApiKey,
   getStoredGeminiModel,
+  sanitizeGeminiApiKey,
   saveGeminiApiKey,
   saveGeminiModel,
   testGeminiApiConnection,
+  validateGeminiApiKeyFormat,
 } from '../services/ocrService';
 import type { BetRecord } from '../types/bet';
 import { exportBackupJson, parseBackupJson } from '../utils/backup';
@@ -87,14 +89,16 @@ export function DataManagementModal({
   const connectionMode = getOcrConnectionMode();
 
   const handleSaveApiKey = () => {
-    const trimmed = apiKeyInput.trim();
-    if (!trimmed) {
-      onNotify('Gemini API キーを入力してください。', 'error');
+    const formatError = validateGeminiApiKeyFormat(apiKeyInput);
+    if (formatError) {
+      setTestState({ status: 'error', message: formatError });
+      onNotify(formatError, 'error');
       return;
     }
-    saveGeminiApiKey(trimmed);
+    const sanitized = sanitizeGeminiApiKey(apiKeyInput);
+    saveGeminiApiKey(sanitized);
     saveGeminiModel(selectedModel);
-    setApiKeyInput(trimmed);
+    setApiKeyInput(sanitized);
     setHasSavedApiKey(true);
     setTestState({ status: 'idle' });
     onOcrSettingsChange?.();
@@ -102,22 +106,23 @@ export function DataManagementModal({
   };
 
   const handleTestConnection = async () => {
-    const trimmed = apiKeyInput.trim();
-    if (!trimmed) {
-      setTestState({ status: 'error', message: 'Gemini API キーを入力してください。' });
+    const formatError = validateGeminiApiKeyFormat(apiKeyInput);
+    if (formatError) {
+      setTestState({ status: 'error', message: formatError });
       return;
     }
+    const sanitized = sanitizeGeminiApiKey(apiKeyInput);
 
     setTestState({ status: 'testing' });
-    const result = await testGeminiApiConnection(trimmed, selectedModel);
+    const result = await testGeminiApiConnection(sanitized, selectedModel);
     if (!result.ok) {
       setTestState({ status: 'error', message: result.error });
       return;
     }
 
-    saveGeminiApiKey(trimmed);
+    saveGeminiApiKey(sanitized);
     saveGeminiModel(result.activeModel);
-    setApiKeyInput(trimmed);
+    setApiKeyInput(sanitized);
     setHasSavedApiKey(true);
     setSelectedModel(result.activeModel);
     onOcrSettingsChange?.();

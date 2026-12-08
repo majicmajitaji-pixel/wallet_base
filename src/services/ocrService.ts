@@ -68,25 +68,46 @@ export function getOcrWorkerUrl(): string | null {
   return typeof url === 'string' && url.trim() !== '' ? url.trim() : null;
 }
 
+/** API キー文字列から前後の空白・改行・不可視文字・囲み引用符を除去する */
+export function sanitizeGeminiApiKey(raw: string): string {
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF\r\n]/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
+}
+
+/** API キーが HTTP ヘッダ・URL で安全に送信できる半角英数記号のみか検証する */
+export function validateGeminiApiKeyFormat(apiKey: string): string | null {
+  const sanitized = sanitizeGeminiApiKey(apiKey);
+  if (!sanitized) {
+    return 'Gemini API キーを入力してください。';
+  }
+  if (!/^[\x21-\x7E]+$/.test(sanitized)) {
+    return 'API キーに無効な文字（日本語・空白・全角文字など）が含まれています。Google AI Studio でコピーしたキー本体（AIza... など）のみを貼り付けてください。';
+  }
+  return null;
+}
+
 /** 端末の localStorage に保存された Gemini API キーを取得 */
 export function getStoredGeminiApiKey(): string | null {
   const storage = getSafeLocalStorage();
   if (!storage) return null;
   const raw = storage.getItem(GEMINI_API_KEY_STORAGE_KEY);
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  return trimmed !== '' ? trimmed : null;
+  const sanitized = typeof raw === 'string' ? sanitizeGeminiApiKey(raw) : '';
+  return sanitized !== '' ? sanitized : null;
 }
 
 /** 端末の localStorage に Gemini API キーを保存（空文字なら削除） */
 export function saveGeminiApiKey(apiKey: string): void {
   const storage = getSafeLocalStorage();
   if (!storage) return;
-  const trimmed = apiKey.trim();
-  if (!trimmed) {
+  const sanitized = sanitizeGeminiApiKey(apiKey);
+  if (!sanitized) {
     storage.removeItem(GEMINI_API_KEY_STORAGE_KEY);
     return;
   }
-  storage.setItem(GEMINI_API_KEY_STORAGE_KEY, trimmed);
+  storage.setItem(GEMINI_API_KEY_STORAGE_KEY, sanitized);
 }
 
 /** 端末の localStorage から Gemini API キーを削除 */
@@ -324,7 +345,7 @@ async function tryNormalizeImageViaCanvas(
       el.src = objectUrl;
     });
 
-    const maxSide = 2048;
+    const maxSide = 1600;
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
     if (srcW <= 0 || srcH <= 0) return null;
@@ -343,7 +364,7 @@ async function tryNormalizeImageViaCanvas(
     ctx.fillRect(0, 0, dstW, dstH);
     ctx.drawImage(img, 0, 0, dstW, dstH);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
     const commaIdx = dataUrl.indexOf(',');
     if (commaIdx < 0) return null;
     const base64 = dataUrl.slice(commaIdx + 1);
@@ -362,9 +383,9 @@ export async function fileToBase64(
 ): Promise<{ base64: string; mimeType: string }> {
   const isHeicLike =
     /heic|heif/i.test(file.type || '') || /\.(heic|heif)$/i.test(file.name || '');
-  const isLargeFile = file.size > 1_500_000;
+  const isLargeFile = file.size > 350_000;
 
-  // 大容量スクショ・スマホ写真（HEIC等）はブラウザ Canvas で軽量 JPEG 化を試行
+  // 350KB 超のスクショ・スマホ写真（HEIC等）はブラウザ Canvas で軽量 JPEG 化を試行（4G 回線でも高速安定送信）
   if (isLargeFile || isHeicLike) {
     const normalized = await tryNormalizeImageViaCanvas(file);
     if (normalized) return normalized;
@@ -624,6 +645,66 @@ const PREFERRED_MODEL_ORDER = [
 ] as const;
 
 /**
+ * Gemini API への fetch 共通ラッパー
+ * - 事前に API キー文字列をサニタイズ＆半角英数検証（不正文字による Headers TypeError を防止）
+ * - AIza 系キーは CORS プリフライト負荷の少ない ?key= 優先、その他（AQ. 等）は x-goog-api-key ヘッダ優先
+ * - ネットワーク／CORS 例外発生時は別方式へ自動フォールバックし、両方式とも失敗時は実際のエラー詳細を含める
+ */
+async function fetchGeminiWithAuthFallback(params: {
+  baseUrl: string;
+  apiKey: string;
+  method: 'GET' | 'POST';
+  body?: string;
+  fetchImpl: typeof fetch;
+}): Promise<Response> {
+  const formatError = validateGeminiApiKeyFormat(params.apiKey);
+  if (formatError) {
+    throw new Error(formatError);
+  }
+  const cleanKey = sanitizeGeminiApiKey(params.apiKey);
+  const preferQuery = cleanKey.startsWith('AIza');
+  const modes: Array<'query' | 'header'> = preferQuery
+    ? ['query', 'header']
+    : ['header', 'query'];
+
+  let lastErrorMessage = '';
+
+  for (const mode of modes) {
+    const url =
+      mode === 'query'
+        ? `${params.baseUrl}${params.baseUrl.includes('?') ? '&' : '?'}key=${encodeURIComponent(cleanKey)}`
+        : params.baseUrl;
+
+    const headers: Record<string, string> = {};
+    if (params.method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (mode === 'header') {
+      headers['x-goog-api-key'] = cleanKey;
+    }
+
+    try {
+      const init: RequestInit = { method: params.method };
+      if (Object.keys(headers).length > 0) {
+        init.headers = headers;
+      }
+      if (params.body !== undefined) {
+        init.body = params.body;
+      }
+      return await params.fetchImpl(url, init);
+    } catch (err) {
+      lastErrorMessage =
+        err instanceof Error && err.message ? err.message : String(err ?? '');
+    }
+  }
+
+  const detail = lastErrorMessage ? `（原因: ${lastErrorMessage}）` : '';
+  throw new Error(
+    `Gemini API への接続に失敗しました。通信環境やコンテンツブロッカー・APIキー設定をご確認ください${detail}`,
+  );
+}
+
+/**
  * ユーザーの API キーで利用可能な generateContent 対応 Gemini モデル一覧を取得する
  */
 export async function discoverAvailableFlashModels(
@@ -631,11 +712,11 @@ export async function discoverAvailableFlashModels(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string[]> {
   try {
-    const res = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models', {
+    const res = await fetchGeminiWithAuthFallback({
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
+      apiKey,
       method: 'GET',
-      headers: {
-        'x-goog-api-key': apiKey,
-      },
+      fetchImpl,
     });
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -682,23 +763,26 @@ export async function testGeminiApiConnection(
   | { ok: true; activeModel: string; switched: boolean; availableModels: string[] }
   | { ok: false; error: string }
 > {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) {
-    return { ok: false, error: 'Gemini API キーを入力してください。' };
+  const formatError = validateGeminiApiKeyFormat(apiKey);
+  if (formatError) {
+    return { ok: false, error: formatError };
   }
 
   let res: Response;
   try {
-    res = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models', {
+    res = await fetchGeminiWithAuthFallback({
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
+      apiKey,
       method: 'GET',
-      headers: {
-        'x-goog-api-key': trimmedKey,
-      },
+      fetchImpl,
     });
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      error: 'Gemini API への接続に失敗しました。通信環境やブラウザの制限をご確認ください。',
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gemini API への接続に失敗しました。通信環境やブラウザの制限をご確認ください。',
     };
   }
 
@@ -825,18 +909,13 @@ async function callGeminiDirect<T>(params: {
 
   const postToModel = async (targetModel: string): Promise<Response> => {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
-    try {
-      return await params.fetchImpl(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': params.apiKey,
-        },
-        body: requestBody,
-      });
-    } catch {
-      throw new Error('Gemini API への接続に失敗しました。通信環境をご確認ください。');
-    }
+    return fetchGeminiWithAuthFallback({
+      baseUrl: endpoint,
+      apiKey: params.apiKey,
+      method: 'POST',
+      body: requestBody,
+      fetchImpl: params.fetchImpl,
+    });
   };
 
   let activeModel = params.model;

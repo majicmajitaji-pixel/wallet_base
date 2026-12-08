@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  KeyRound,
   Loader2,
   Minus,
   Plus,
@@ -18,6 +19,7 @@ import {
 import {
   parseTicketScreenshot,
   runDemoTicketOcr,
+  type OcrConnectionMode,
   type OcrTicketExtraction,
 } from '../services/ocrService';
 import type {
@@ -40,9 +42,12 @@ interface BetInputSheetProps {
   topVenues: Record<SportType, string[]>;
   /** 編集対象レコード（新規時は null） */
   editingRecord?: BetRecord | null;
+  /** 現在の OCR 接続状態 */
+  ocrMode?: OcrConnectionMode;
   onClose: () => void;
   onSave: (input: NewBetRecordInput, editingId?: string) => Promise<void>;
   onNotify?: (message: string, variant?: ToastVariant) => void;
+  onOpenSettings?: () => void;
 }
 
 const STAKE_QUICK_ADDS = [
@@ -68,9 +73,11 @@ export function BetInputSheet({
   defaultSport,
   topVenues,
   editingRecord = null,
+  ocrMode = 'mock',
   onClose,
   onSave,
   onNotify,
+  onOpenSettings,
 }: BetInputSheetProps) {
   const [sport, setSport] = useState<SportType>(defaultSport);
   const [date, setDate] = useState<string>(() => formatLocalDate(new Date()));
@@ -332,11 +339,24 @@ export function BetInputSheet({
                 <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50/80 to-cyan-50/60 p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-indigo-950">
-                        📸 明細スクショから自動登録
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-xs font-extrabold text-indigo-950">
+                          📸 明細スクショから自動登録
+                        </p>
+                        {ocrMode !== 'mock' ? (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">
+                            AI解析 ON
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-800">
+                            デモ動作中
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-0.5 text-[10px] font-medium text-indigo-700/80">
-                        即PAT・テレボート・紙馬券を AI 解析
+                        {ocrMode !== 'mock'
+                          ? '即PAT・テレボート・紙馬券を Gemini AI で解析'
+                          : '無料 Gemini API キーを設定すると実画像を読み取れます'}
                       </p>
                     </div>
                     <button
@@ -350,7 +370,7 @@ export function BetInputSheet({
                       ) : (
                         <Camera className="h-3.5 w-3.5" />
                       )}
-                      画像選択
+                      {isParsingOcr ? '解析中...' : '画像選択'}
                     </button>
                     <input
                       ref={ocrFileInputRef}
@@ -360,6 +380,16 @@ export function BetInputSheet({
                       className="hidden"
                     />
                   </div>
+                  {ocrMode === 'mock' && onOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="mt-2 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 text-xs font-extrabold text-indigo-700 hover:bg-indigo-50 active:scale-[0.98]"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Gemini API キーを設定して実画像解析を ON にする
+                    </button>
+                  )}
                   <div className="mt-2.5 grid grid-cols-2 gap-1.5">
                     <button
                       type="button"

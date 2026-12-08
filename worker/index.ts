@@ -22,7 +22,7 @@ interface WorkerRequestBody {
   mimeType?: string;
 }
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 /** モード 1（明細登録）用 Gemini Structured Outputs スキーマ */
 const TICKET_RESPONSE_SCHEMA = {
@@ -150,14 +150,18 @@ export default {
     const responseSchema =
       payload.mode === 'ticket' ? TICKET_RESPONSE_SCHEMA : RESULT_RESPONSE_SCHEMA;
 
-    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
     const geminiRes = await fetch(geminiEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': env.GEMINI_API_KEY,
+      },
       body: JSON.stringify({
         contents: [
           {
+            role: 'user',
             parts: [
               { text: promptText },
               {
@@ -170,7 +174,6 @@ export default {
           },
         ],
         generationConfig: {
-          temperature: 0.1,
           responseMimeType: 'application/json',
           responseSchema,
         },
@@ -188,17 +191,22 @@ export default {
 
     const geminiJson = (await geminiRes.json()) as {
       candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
+        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
       }>;
     };
 
-    const rawText = geminiJson.candidates?.[0]?.content?.parts?.[0]?.text;
+    const parts = geminiJson.candidates?.[0]?.content?.parts ?? [];
+    const answerPart =
+      parts.find((p) => !p.thought && typeof p.text === 'string' && p.text.trim() !== '') ??
+      parts.find((p) => typeof p.text === 'string' && p.text.trim() !== '');
+    const rawText = answerPart?.text?.trim();
     if (!rawText) {
       return jsonResponse({ error: 'Gemini API から有効な解析結果を取得できませんでした。' }, 502, env);
     }
 
     try {
-      const structured = JSON.parse(rawText);
+      const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+      const structured = JSON.parse(cleaned);
       return jsonResponse(structured, 200, env);
     } catch {
       return jsonResponse({ error: '解析結果の JSON パースに失敗しました。' }, 502, env);

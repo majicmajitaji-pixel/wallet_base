@@ -1,17 +1,83 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BetRecord, Ticket } from '../../types/bet';
 import {
+  DEFAULT_GEMINI_MODEL,
+  clearGeminiApiKey,
+  extractGeminiJsonText,
+  getOcrConnectionMode,
+  getStoredGeminiApiKey,
+  getStoredGeminiModel,
+  normalizeOcrBetType,
   normalizeOcrCombination,
+  normalizeOcrVenue,
+  parseResultScreenshot,
+  parseTicketScreenshot,
   runDemoResultOcr,
   runDemoTicketOcr,
+  saveGeminiApiKey,
+  saveGeminiModel,
   settleTicketsByPayoutList,
 } from '../ocrService';
 
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? (map.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
 describe('ocrService（スクショ AI 読み取り・払戻突合ロジック）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('OCR 文字列を賭式ごとの正規化表記へ変換できる', () => {
     expect(normalizeOcrCombination('単勝', '7', 'keiba')).toBe('07');
     expect(normalizeOcrCombination('馬連', '11-2', 'keiba')).toBe('02-11');
     expect(normalizeOcrCombination('3連単', '1-3-2', 'kyotei')).toBe('01>03>02');
+    expect(normalizeOcrCombination('三連単', '１→３→２', 'kyotei')).toBe('01>03>02');
+  });
+
+  it('賭式名・開催場名の表記揺れを正規化できる', () => {
+    expect(normalizeOcrBetType('３連単', 'kyotei')).toBe('3連単');
+    expect(normalizeOcrBetType('三連複', 'keiba')).toBe('3連複');
+    expect(normalizeOcrBetType('二連単', 'kyotei')).toBe('2連単');
+    expect(normalizeOcrBetType('ワイド', 'kyotei')).toBe('拡連複');
+    expect(normalizeOcrVenue('東京競馬場', 'keiba')).toBe('東京');
+    expect(normalizeOcrVenue('ボートレース住之江', 'kyotei')).toBe('住之江');
+  });
+
+  it('extractGeminiJsonText が思考パートを除外し JSON コードフェンスを除去できる', () => {
+    const json = extractGeminiJsonText({
+      candidates: [
+        {
+          content: {
+            parts: [
+              { thought: true, text: '思考過程のテキスト' },
+              { text: '```json\n{"payouts":[]}\n```' },
+            ],
+          },
+        },
+      ],
+    });
+    expect(json).toBe('{"payouts":[]}');
   });
 
   it('settleTicketsByPayoutList が複数買い目から的中を抽出し払戻合計を算出する', () => {
@@ -65,5 +131,138 @@ describe('ocrService（スクショ AI 読み取り・払戻突合ロジック�
     );
     expect(settled.hitTicketCount).toBe(1);
     expect(settled.totalPayout).toBeGreaterThan(0);
+  });
+
+  it('localStorage に Gemini API キーを保存すると直接 Gemini API モードで明細・払戻を解析できる', async () => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+
+    expect(getOcrConnectionMode()).toBe('mock');
+    expect(getStoredGeminiModel()).toBe(DEFAULT_GEMINI_MODEL);
+
+    saveGeminiApiKey('  test-gemini-key-123  ');
+    saveGeminiModel('gemini-3.8-flash');
+    expect(getStoredGeminiApiKey()).toBe('test-gemini-key-123');
+    expect(getStoredGeminiModel()).toBe('gemini-3.8-flash');
+    expect(getOcrConnectionMode()).toBe('gemini_direct');
+
+    const mockFetch = vi.fn<typeof fetch>();
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      sport: 'keiba',
+                      date: '2026-12-07',
+                      venue: '中山競馬場',
+                      raceNumber: 11,
+                      tickets: [{ betType: '三連単', combination: '7-2-11', stake: 300 }],
+                      totalPayout: null,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const dummyFile = new File([new Uint8Array([137, 80, 78, 71])], 'slip.png', {
+      type: 'image/png',
+    });
+
+    const ticketResult = await parseTicketScreenshot(dummyFile, 'keiba', mockFetch);
+    expect(ticketResult.isMock).toBe(false);
+    expect(ticketResult.venue).toBe('中山');
+    expect(ticketResult.tickets).toEqual([
+      { betType: '3連単', combination: '07>02>11', stake: 300, payout: null },
+    ]);
+    expect(ticketResult.stake).toBe(300);
+
+    // 送信ヘッダ・URL・body（非推奨 temperature 未送信）を検証
+    const [calledUrl, calledInit] = mockFetch.mock.calls[0];
+    expect(String(calledUrl)).toContain('/models/gemini-3.8-flash:generateContent');
+    expect((calledInit?.headers as Record<string, string>)['x-goog-api-key']).toBe(
+      'test-gemini-key-123',
+    );
+    const parsedBody = JSON.parse(String(calledInit?.body)) as {
+      generationConfig: Record<string, unknown>;
+    };
+    expect(parsedBody.generationConfig.temperature).toBeUndefined();
+
+    // 払戻スクショ解析も検証
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      payouts: [
+                        { betType: '３連単', combination: '7>2>11', payoutPer100: 8420 },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const record: BetRecord = {
+      id: 'rec-1',
+      date: '2026-12-07',
+      sport: 'keiba',
+      venue: '中山',
+      raceNumber: 11,
+      betTypes: ['3連単'],
+      tickets: ticketResult.tickets,
+      stake: 300,
+      payout: null,
+      source: 'ocr',
+      createdAt: new Date().toISOString(),
+    };
+
+    const resultOcr = await parseResultScreenshot(dummyFile, record, mockFetch);
+    expect(resultOcr.isMock).toBe(false);
+    const settled = settleTicketsByPayoutList(record.tickets, resultOcr.payouts, 'keiba');
+    expect(settled.hitTicketCount).toBe(1);
+    expect(settled.totalPayout).toBe(3 * 8420);
+
+    clearGeminiApiKey();
+    expect(getOcrConnectionMode()).toBe('mock');
+  });
+
+  it('Gemini API の 401/429 エラー時に分かりやすい日本語エラーを返す', async () => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    saveGeminiApiKey('invalid-key');
+
+    const dummyFile = new File([new Uint8Array([1, 2, 3])], 'test.png', {
+      type: 'image/png',
+    });
+
+    const fetch401 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    await expect(parseTicketScreenshot(dummyFile, 'keiba', fetch401)).rejects.toThrow(
+      'Gemini API キーが無効',
+    );
+
+    const fetch429 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{}', { status: 429 }));
+    await expect(parseTicketScreenshot(dummyFile, 'keiba', fetch429)).rejects.toThrow(
+      '無料枠上限',
+    );
   });
 });

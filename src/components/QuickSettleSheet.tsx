@@ -1,21 +1,24 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Camera, Loader2, Pencil, Sparkles, Trash2, X } from 'lucide-react';
+import { Camera, KeyRound, Loader2, Pencil, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   parseResultScreenshot,
   runDemoResultOcr,
   settleTicketsByPayoutList,
+  type OcrConnectionMode,
 } from '../services/ocrService';
 import type { BetRecord, Ticket } from '../types/bet';
 import type { ToastVariant } from './ToastContainer';
 
 interface QuickSettleSheetProps {
   record: BetRecord | null;
+  ocrMode?: OcrConnectionMode;
   onClose: () => void;
   onSettle: (record: BetRecord, payout: number, settledTickets?: Ticket[]) => Promise<void>;
   onEdit: (record: BetRecord) => void;
   onRequestDelete: (record: BetRecord) => void;
   onNotify?: (message: string, variant?: ToastVariant) => void;
+  onOpenSettings?: () => void;
 }
 
 const PAYOUT_QUICK_ADDS = [
@@ -31,11 +34,13 @@ const PAYOUT_QUICK_ADDS = [
  */
 export function QuickSettleSheet({
   record,
+  ocrMode = 'mock',
   onClose,
   onSettle,
   onEdit,
   onRequestDelete,
   onNotify,
+  onOpenSettings,
 }: QuickSettleSheetProps) {
   const [payoutInput, setPayoutInput] = useState<number>(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -191,11 +196,24 @@ export function QuickSettleSheet({
             <div className="mt-3 rounded-2xl border border-indigo-100 bg-indigo-50/60 p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-xs font-extrabold text-indigo-900">
-                    📸 払戻スクショで自動精算
-                  </p>
-                  <p className="text-[10px] font-medium text-indigo-700/80">
-                    払戻一覧画像から買い目を自動突合
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-xs font-extrabold text-indigo-900">
+                      📸 払戻スクショで自動精算
+                    </p>
+                    {ocrMode !== 'mock' ? (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">
+                        AI解析 ON
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-800">
+                        デモ動作中
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[10px] font-medium text-indigo-700/80">
+                    {ocrMode !== 'mock'
+                      ? '払戻一覧画像から買い目を自動突合'
+                      : '無料 Gemini API キー設定で実画像を自動突合'}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -210,7 +228,7 @@ export function QuickSettleSheet({
                     ) : (
                       <Camera className="h-3.5 w-3.5" />
                     )}
-                    画像選択
+                    {isParsingOcr ? '解析中...' : '画像選択'}
                   </button>
                   <button
                     type="button"
@@ -223,6 +241,16 @@ export function QuickSettleSheet({
                   </button>
                 </div>
               </div>
+              {ocrMode === 'mock' && onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="mt-2 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 text-[11px] font-extrabold text-indigo-700 hover:bg-indigo-50 active:scale-[0.98]"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Gemini API キーを設定して実画像精算を ON にする
+                </button>
+              )}
               <input
                 ref={fileInputRef}
                 type="file"

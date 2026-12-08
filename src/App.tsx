@@ -19,6 +19,7 @@ import { AnalyticsPage } from './pages/AnalyticsPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { HomePage } from './pages/HomePage';
 import { autoSettleKyoteiRecords } from './services/boatraceApi';
+import { getOcrConnectionMode, type OcrConnectionMode } from './services/ocrService';
 import { useBetStore } from './store/useBetStore';
 import type { BetRecord, NewBetRecordInput, SportFilter, Ticket } from './types/bet';
 import { judgeBetRecord } from './utils/calcStats';
@@ -58,6 +59,7 @@ export function App() {
   const [settlingRecord, setSettlingRecord] = useState<BetRecord | null>(null);
   const [deletingRecord, setDeletingRecord] = useState<BetRecord | null>(null);
   const [isDataModalOpen, setIsDataModalOpen] = useState(false);
+  const [ocrMode, setOcrMode] = useState<OcrConnectionMode>(() => getOcrConnectionMode());
   const [isSyncingKyotei, setIsSyncingKyotei] = useState(false);
   const [stampEvent, setStampEvent] = useState<StampTriggerEvent | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -351,17 +353,20 @@ export function App() {
         defaultSport={sportFilter === 'kyotei' ? 'kyotei' : 'keiba'}
         topVenues={topVenues}
         editingRecord={editingRecord}
+        ocrMode={ocrMode}
         onClose={() => {
           setIsInputOpen(false);
           setEditingRecord(null);
         }}
         onSave={handleSaveRecord}
         onNotify={showToast}
+        onOpenSettings={() => setIsDataModalOpen(true)}
       />
 
       {/* 結果待ちクイック精算ボトムシート */}
       <QuickSettleSheet
         record={settlingRecord}
+        ocrMode={ocrMode}
         onClose={() => setSettlingRecord(null)}
         onSettle={handleQuickSettle}
         onEdit={(rec) => {
@@ -370,9 +375,10 @@ export function App() {
         }}
         onRequestDelete={(rec) => setDeletingRecord(rec)}
         onNotify={showToast}
+        onOpenSettings={() => setIsDataModalOpen(true)}
       />
 
-      {/* データ管理・バックアップモーダル */}
+      {/* 設定・データ管理モーダル */}
       <DataManagementModal
         isOpen={isDataModalOpen}
         records={records}
@@ -380,6 +386,7 @@ export function App() {
         onImport={importRecords}
         onClearAll={clearAllRecords}
         onNotify={showToast}
+        onOcrSettingsChange={() => setOcrMode(getOcrConnectionMode())}
       />
 
       {/* レコード削除確認モーダル */}

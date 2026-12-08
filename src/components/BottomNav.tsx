@@ -1,4 +1,4 @@
-import { BarChart3, CalendarDays, Database, Home, Plus } from 'lucide-react';
+import { BarChart3, CalendarDays, Home, Plus, Settings } from 'lucide-react';
 import { getSportTheme } from '../constants/theme';
 import type { SportFilter } from '../types/bet';
 
@@ -83,10 +83,11 @@ export function BottomNav({
         <button
           type="button"
           onClick={onOpenDataModal}
+          aria-label="設定・データ管理"
           className={navBtnClass(false)}
         >
-          <Database className="h-5 w-5" />
-          <span>データ</span>
+          <Settings className="h-5 w-5" />
+          <span>設定</span>
         </button>
       </div>
     </nav>
